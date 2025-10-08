@@ -1,5 +1,30 @@
 ## Backend Server
 
+### SSLでWebSocketサーバーを起動するための準備
+
+**Homebrewでmkcertをインストール**
+
+```bash
+brew install mkcert
+```
+
+**公開鍵と秘密鍵作成**
+
+```bash
+mkdir config
+mkdir config/ssl
+mkcert -key-file config/ssl/key.pem -cert-file config/ssl/cert.pem localhost 127.0.0.1 ::1
+```
+
+
+**Windowsに証明書を読み込ませる**
+```powershell
+certutil.exe -user -addstore root "$(wslpath -w "$(mkcert -CAROOT)/rootCA.pem")"
+```
+※wslpathなどが解決できない場合は直接WSLのディレクトリを指定してもよい
+
+### 起動
+
 - 起動コマンド例:
 
 ```bash
