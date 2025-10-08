@@ -2,12 +2,54 @@ from typing import Dict
 import asyncio
 import contextlib
 import json
+from enum import Enum
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, field_serializer
 import uvicorn
 
 
 app = FastAPI()
+
+WORLD_WIDTH = 80
+WORLD_HEIGHT = 60
+PLAYER_SPEED = 1
+GAME_TICK_RATE = 25
+
+
+class PlayerState(BaseModel):
+    x: int
+    y: int
+    color: str
+    width: int
+    height: int
+
+
+class TileType(int, Enum):
+    EMPTY = 0
+    WATER = 1
+    GRASS = 2
+    SAND = 3
+
+
+class Land(BaseModel):
+    # 二次元配列
+    grid: list[list[TileType]] = [[TileType.EMPTY for _ in range(WORLD_WIDTH)] for _ in range(WORLD_HEIGHT)]
+
+    @field_serializer('grid', mode='plain')
+    @classmethod
+    def remove_stopwords(cls, v: str) -> str:
+        # TileTypeの値ではなく数値をシリアライズする
+        return [[tile.value for tile in row] for row in v]
+
+
+class World(BaseModel):
+    land: Land
+
+
+class GameState(BaseModel):
+    players: Dict[str, PlayerState]  # プレイヤーIDをキーとしたプレイヤー情報の辞書
+    world: World = World(land=Land())
 
 
 # プレイヤー接続と状態を管理するクラス
@@ -17,7 +59,7 @@ class ConnectionManager:
         self.active_connections: Dict[str, WebSocket] = {}
         self.websocket_to_client: Dict[WebSocket, str] = {}
         # 簡易的なゲーム状態（例: {user_id: {"x": 10, "y": 20, "color": "blue"}}）
-        self.game_state: Dict[str, Dict] = {}
+        self.game_state: GameState = GameState(players={})
         self.input_states: Dict[str, Dict[str, bool]] = {}
         self.state_dirty: bool = False
 
@@ -33,13 +75,13 @@ class ConnectionManager:
         # 接続時にプレイヤー情報を初期化する処理を追加
         width = 50
         height = 50
-        self.game_state[client_id] = {
-            "x": (SCREEN_WIDTH - width) // 2,
-            "y": (SCREEN_HEIGHT - height) // 2,
-            "color": "blue",
-            "width": width,
-            "height": height,
-        }
+        self.game_state.players[client_id] = PlayerState(
+            x=0,
+            y=0,
+            color="blue",
+            width=width,
+            height=height,
+        )
         self.input_states[client_id] = {"up": False, "down": False, "left": False, "right": False}
         self.state_dirty = True
 
@@ -50,7 +92,7 @@ class ConnectionManager:
 
         self.active_connections.pop(client_id, None)
         # 接続解除時にゲーム状態からプレイヤー情報を削除する処理を追加
-        self.game_state.pop(client_id, None)
+        self.game_state.players.pop(client_id, None)
         self.input_states.pop(client_id, None)
         self.state_dirty = True
 
@@ -73,7 +115,7 @@ class ConnectionManager:
 
     async def step(self):
         state_changed = False
-        for client_id, state in list(self.game_state.items()):
+        for client_id, state in list(self.game_state.players.items()):
             keys = self.input_states.get(client_id)
             if not keys:
                 continue
@@ -84,16 +126,16 @@ class ConnectionManager:
             if dx == 0 and dy == 0:
                 continue
 
-            new_x = max(0, min(state["x"] + dx * PLAYER_SPEED, SCREEN_WIDTH - state["width"]))
-            new_y = max(0, min(state["y"] + dy * PLAYER_SPEED, SCREEN_HEIGHT - state["height"]))
+            new_x = max(0, min(state.x + dx * PLAYER_SPEED, WORLD_WIDTH))
+            new_y = max(0, min(state.y + dy * PLAYER_SPEED, WORLD_HEIGHT))
 
-            if new_x != state["x"] or new_y != state["y"]:
-                state["x"] = new_x
-                state["y"] = new_y
+            if new_x != state.x or new_y != state.y:
+                state.x = new_x
+                state.y = new_y
                 state_changed = True
 
         if state_changed or self.state_dirty:
-            await self.broadcast({"type": "update", "state": self.game_state})
+            await self.broadcast({"type": "update", "state": self.game_state.model_dump()})
 
     # 特定のクライアントへメッセージを送信するメソッドなども必要になる
 
@@ -105,7 +147,7 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
     try:
         # 接続確立時に現在のゲーム状態を新規プレイヤーに送信する
         # （JSONシリアライズして送信）
-        await websocket.send_json({"type": "init", "state": manager.game_state})
+        await websocket.send_json({"type": "init", "state": manager.game_state.model_dump()})
         
         while True:
             # クライアントからのメッセージ（プレイヤーの操作など）を受信
@@ -120,13 +162,7 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
         manager.disconnect(websocket)
         # プレイヤーが退出したことを全クライアントに通知するブロードキャスト
         if manager.game_state:
-            await manager.broadcast({"type": "update", "state": manager.game_state})
-
-
-SCREEN_WIDTH = 800
-SCREEN_HEIGHT = 600
-PLAYER_SPEED = 10
-GAME_TICK_RATE = 10
+            await manager.broadcast({"type": "update", "state": manager.game_state.model_dump()})
 
 
 async def game_loop():
